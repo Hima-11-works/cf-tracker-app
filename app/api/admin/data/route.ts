@@ -29,6 +29,25 @@ function sendError(message: string, status = 400) {
   return NextResponse.json({ error: message }, { status });
 }
 
+function getErrorMessage(error: unknown, fallback: string) {
+  if (error instanceof Error && error.message) return error.message;
+  if (error && typeof error === "object" && "message" in error) {
+    const message = (error as { message?: unknown }).message;
+    if (typeof message === "string" && message.trim()) return message;
+  }
+  return fallback;
+}
+
+function isMissingTableError(error: unknown, table: string) {
+  if (!error || typeof error !== "object") return false;
+  const err = error as { code?: string; message?: string; details?: string };
+  const text = `${err.message ?? ""} ${err.details ?? ""}`.toLowerCase();
+  if (err.code === "42P01" || err.code === "PGRST205") {
+    return !text || text.includes(table) || text.includes("schema cache");
+  }
+  return text.includes(table) && (text.includes("does not exist") || text.includes("could not find"));
+}
+
 function parseProblem(value: unknown, position: number, requireOrder: boolean): ProblemInput | string {
   if (!value || typeof value !== "object") return "Problem " + (position + 1) + " is invalid.";
   const problem = value as Record<string, unknown>;
@@ -217,43 +236,74 @@ export async function PATCH(request: NextRequest) {
 
   try {
     const supabase = getSupabaseAdmin();
-    const { error: cleanupError } = await supabase
-      .from("admin_idempotency_keys")
-      .delete()
-      .lt("created_at", new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString());
-    if (cleanupError) throw cleanupError;
+    let idempotencyAvailable = true;
+    let idempotencyReserved = false;
 
-    let { error: reservationError } = await supabase
-      .from("admin_idempotency_keys")
-      .insert({ idempotency_key: idempotencyKey, request_hash: requestHash });
-    if (reservationError?.code === "23505") {
-      const { data: existingRequest, error: existingError } = await supabase
+    async function releaseIdempotencyKey() {
+      if (!idempotencyReserved) return;
+      const { error } = await supabase
         .from("admin_idempotency_keys")
-        .select("request_hash, response, created_at")
-        .eq("idempotency_key", idempotencyKey)
-        .maybeSingle();
-      if (existingError) throw existingError;
-      if (existingRequest && existingRequest.request_hash !== requestHash) {
-        return sendError("This save key was already used for different changes. Retry the save to create a new key.", 409);
-      }
-      if (existingRequest?.response) {
-        return NextResponse.json(existingRequest.response, { headers: { "Idempotency-Replayed": "true" } });
-      }
-      if (existingRequest && Date.now() - Date.parse(existingRequest.created_at) < 10 * 60 * 1000) {
-        return sendError("This save is already processing. Wait briefly, then retry.", 409);
-      }
-      if (existingRequest) {
-        const { error: staleDeleteError } = await supabase
-          .from("admin_idempotency_keys")
-          .delete()
-          .eq("idempotency_key", idempotencyKey);
-        if (staleDeleteError) throw staleDeleteError;
-        const retry = await supabase.from("admin_idempotency_keys")
-          .insert({ idempotency_key: idempotencyKey, request_hash: requestHash });
-        reservationError = retry.error;
-      }
+        .delete()
+        .eq("idempotency_key", idempotencyKey);
+      if (error) console.error("Could not release admin save key:", error);
+      idempotencyReserved = false;
     }
-    if (reservationError) throw reservationError;
+
+    const { error: idempotencyProbeError } = await supabase
+      .from("admin_idempotency_keys")
+      .select("idempotency_key")
+      .limit(1);
+    if (idempotencyProbeError) {
+      if (!isMissingTableError(idempotencyProbeError, "admin_idempotency_keys")) {
+        throw idempotencyProbeError;
+      }
+      idempotencyAvailable = false;
+      console.warn(
+        "admin_idempotency_keys table is missing; saving admin changes without request deduplication. " +
+        "Run supabase/migrations/20261105_admin_idempotency.sql to enable it.",
+      );
+    }
+
+    if (idempotencyAvailable) {
+      const { error: cleanupError } = await supabase
+        .from("admin_idempotency_keys")
+        .delete()
+        .lt("created_at", new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString());
+      if (cleanupError) throw cleanupError;
+
+      let { error: reservationError } = await supabase
+        .from("admin_idempotency_keys")
+        .insert({ idempotency_key: idempotencyKey, request_hash: requestHash });
+      if (reservationError?.code === "23505") {
+        const { data: existingRequest, error: existingError } = await supabase
+          .from("admin_idempotency_keys")
+          .select("request_hash, response, created_at")
+          .eq("idempotency_key", idempotencyKey)
+          .maybeSingle();
+        if (existingError) throw existingError;
+        if (existingRequest && existingRequest.request_hash !== requestHash) {
+          return sendError("This save key was already used for different changes. Retry the save to create a new key.", 409);
+        }
+        if (existingRequest?.response) {
+          return NextResponse.json(existingRequest.response, { headers: { "Idempotency-Replayed": "true" } });
+        }
+        if (existingRequest && Date.now() - Date.parse(existingRequest.created_at) < 10 * 60 * 1000) {
+          return sendError("This save is already processing. Wait briefly, then retry.", 409);
+        }
+        if (existingRequest) {
+          const { error: staleDeleteError } = await supabase
+            .from("admin_idempotency_keys")
+            .delete()
+            .eq("idempotency_key", idempotencyKey);
+          if (staleDeleteError) throw staleDeleteError;
+          const retry = await supabase.from("admin_idempotency_keys")
+            .insert({ idempotency_key: idempotencyKey, request_hash: requestHash });
+          reservationError = retry.error;
+        }
+      }
+      if (reservationError) throw reservationError;
+      idempotencyReserved = true;
+    }
 
     const pendingSolutionsToSave = [
       ...newProblems
@@ -270,7 +320,7 @@ export async function PATCH(request: NextRequest) {
         .limit(1);
       if (solutionsTableError) {
         if (isMissingSolutionsTableError(solutionsTableError)) {
-          await supabase.from("admin_idempotency_keys").delete().eq("idempotency_key", idempotencyKey);
+          await releaseIdempotencyKey();
           return sendError("The problem_solutions table is not set up in Supabase yet. Run the latest schema migration and retry.", 503);
         }
         throw solutionsTableError;
@@ -286,7 +336,7 @@ export async function PATCH(request: NextRequest) {
         .maybeSingle();
       if (error) throw error;
       if (data) {
-        await supabase.from("admin_idempotency_keys").delete().eq("idempotency_key", idempotencyKey);
+        await releaseIdempotencyKey();
         return sendError("Problem " + problem.contestId + problem.index + " is already on the sheet.");
       }
     }
@@ -381,7 +431,7 @@ export async function PATCH(request: NextRequest) {
       const missingTarget = [...pendingSolutionsToSave, ...pendingSolutionsToDelete]
         .find((item) => !problemIdByKey.has(keyOf(item)));
       if (missingTarget) {
-        await supabase.from("admin_idempotency_keys").delete().eq("idempotency_key", idempotencyKey);
+        await releaseIdempotencyKey();
         return sendError(`Problem ${missingTarget.contestId}${missingTarget.index} is not on the sheet.`);
       }
 
@@ -423,15 +473,21 @@ export async function PATCH(request: NextRequest) {
       whitelistCount: uniqueHandles.length,
       problemCount: problemCount ?? 0,
     };
-    const { error: completeError } = await supabase
-      .from("admin_idempotency_keys")
-      .update({ response: result })
-      .eq("idempotency_key", idempotencyKey);
-    if (completeError) throw completeError;
+    if (idempotencyReserved) {
+      const { error: completeError } = await supabase
+        .from("admin_idempotency_keys")
+        .update({ response: result })
+        .eq("idempotency_key", idempotencyKey);
+      if (completeError) throw completeError;
+    }
     return NextResponse.json(result);
   } catch (error) {
-    await getSupabaseAdmin().from("admin_idempotency_keys").delete().eq("idempotency_key", idempotencyKey);
+    try {
+      await getSupabaseAdmin().from("admin_idempotency_keys").delete().eq("idempotency_key", idempotencyKey);
+    } catch (cleanupError) {
+      console.error("Could not release admin save key:", cleanupError);
+    }
     console.error("Admin data save failed:", error);
-    return sendError(error instanceof Error ? error.message : "Could not save tracker data.", 503);
+    return sendError(getErrorMessage(error, "Could not save tracker data."), 503);
   }
 }
