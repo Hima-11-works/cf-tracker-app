@@ -345,7 +345,8 @@ export function UserSheet() {
                             {problem.hasSolution ? (
                               <Link
                                 className="problem-solution-link"
-                                href={`/solutions#problem-${problem.contestId}-${encodeURIComponent(problem.index)}`}
+                                href={`/solutions#problem-${problem.contestId}-${encodeURIComponent(problem.index.trim().toUpperCase())}`}
+                                prefetch={false}
                               >
                                 Solution
                               </Link>

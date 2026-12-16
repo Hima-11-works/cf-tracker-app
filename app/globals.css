@@ -948,7 +948,7 @@ a { color: inherit; text-underline-offset: 3px; }
 .solutions-section-count { color: var(--muted-foreground); font-family: var(--mono); font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .solutions-card { gap: 0; min-width: 0; padding: 0; }
 .solutions-list { display: grid; min-width: 0; }
-.solution-problem { min-width: 0; border-bottom: 1px solid var(--line); }
+.solution-problem { min-width: 0; border-bottom: 1px solid var(--line); scroll-margin-top: 20px; }
 .solution-problem:last-child { border-bottom: 0; }
 .solution-summary { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 6px 16px; padding: 12px 16px; list-style: none; cursor: pointer; }
 .solution-summary::-webkit-details-marker { display: none; }

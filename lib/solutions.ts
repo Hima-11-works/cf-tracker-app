@@ -201,19 +201,9 @@ export async function getProblemIdsWithSolutions(
   if (remainingIds.length === 0) return idsWithSolutions;
 
   try {
-    for (let start = 0; start < remainingIds.length; start += 200) {
-      const batch = remainingIds.slice(start, start + 200);
-      const { data, error } = await supabase
-        .from("problem_solutions")
-        .select("problem_id")
-        .in("problem_id", batch);
-      if (error) {
-        if (isMissingSolutionsTableError(error)) return idsWithSolutions;
-        throw error;
-      }
-      for (const row of data ?? []) {
-        idsWithSolutions.add(row.problem_id);
-      }
+    const customSolutions = await readCustomSolutionsMap(supabase, remainingIds);
+    for (const id of customSolutions.keys()) {
+      idsWithSolutions.add(id);
     }
   } catch (error) {
     if (!isMissingSolutionsTableError(error)) {

@@ -35,6 +35,7 @@ export default async function SolutionsPage() {
           <Card size="sm" className="solutions-card">
             <div className="solutions-list">
               {section.problems.map((problem) => {
+                const normalizedIndex = problem.index.trim().toUpperCase();
                 const hasComplexity = Boolean(problem.complexity.time.trim() || problem.complexity.space.trim());
                 const hasCode = Boolean(
                   problem.code.cpp.trim() || problem.code.java.trim() || problem.code.python.trim(),
@@ -42,8 +43,8 @@ export default async function SolutionsPage() {
                 return (
                 <details
                   className="solution-problem"
-                  id={`problem-${problem.contestId}-${problem.index}`}
-                  key={`${problem.contestId}-${problem.index}`}
+                  id={`problem-${problem.contestId}-${normalizedIndex}`}
+                  key={`${problem.contestId}-${normalizedIndex}`}
                 >
                   <summary className="solution-summary">
                     <span className="solution-summary-title">

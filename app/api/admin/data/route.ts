@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { revalidatePath } from "next/cache";
 import { NextRequest, NextResponse } from "next/server";
 import { isAdminSessionValid } from "@/lib/admin-auth";
 import { getSupabaseAdmin } from "@/lib/supabase";
@@ -480,6 +481,7 @@ export async function PATCH(request: NextRequest) {
         .eq("idempotency_key", idempotencyKey);
       if (completeError) throw completeError;
     }
+    revalidatePath("/solutions");
     return NextResponse.json(result);
   } catch (error) {
     try {

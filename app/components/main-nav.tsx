@@ -61,7 +61,7 @@ export function MainNav() {
           <Link
             key={link.href}
             href={link.href}
-            prefetch
+            prefetch={link.href !== "/solutions"}
             onMouseEnter={link.href === "/leaderboard" && pathname !== link.href ? prefetchLeaderboard : undefined}
             onFocus={link.href === "/leaderboard" && pathname !== link.href ? prefetchLeaderboard : undefined}
             className={cn(

@@ -1,6 +1,7 @@
 "use client";
 
 import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -163,6 +164,7 @@ function AdminDataSkeleton() {
 }
 
 export function AdminPanel() {
+  const router = useRouter();
   const [checkingSession, setCheckingSession] = useState(true);
   const [isAdmin, setIsAdmin] = useState(false);
   const [hasLoadedAdminData, setHasLoadedAdminData] = useState(false);
@@ -708,6 +710,7 @@ export function AdminPanel() {
       }));
       setNotice("Saved. Refreshing the editor…");
       await loadAdminData();
+      router.refresh();
       saveIdempotencyKey.current = null;
       savePayloadSignature.current = null;
       setNotice("Saved " + result.whitelistCount + " handles and " + result.problemCount + " problems.");
