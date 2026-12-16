@@ -9,10 +9,52 @@ import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Check, ChevronLeft, ChevronRight, LockKeyhole, LogIn, LogOut, Plus, RefreshCw, Save, Search, Trash2, Undo2, X } from "lucide-react";
+import { Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, FileCode2, LockKeyhole, LogIn, LogOut, Plus, RefreshCw, Save, Search, Trash2, Undo2, X } from "lucide-react";
 import { fetchDeduped } from "@/lib/client-fetch";
+import { BUILTIN_SOLUTION_SECTIONS, solutionProblemKey, type SolutionContent } from "@/lib/solution-types";
+import {
+  SolutionEditorDialog,
+  SolutionEditorFields,
+  draftToSolutionContent,
+  emptySolutionDraft,
+  hasDraftSolutionContent,
+  solutionContentToDraft,
+  type SolutionDraft,
+} from "./solution-editor";
 
-type Problem = { contestId: string; index: string; name: string; rating: string; section: string; orderIndex: number | null };
+type Problem = {
+  contestId: string;
+  index: string;
+  name: string;
+  rating: string;
+  section: string;
+  orderIndex: number | null;
+  solution?: SolutionContent | null;
+  hasCustomSolution?: boolean;
+  hasBuiltinSolution?: boolean;
+  builtinSolution?: SolutionContent | null;
+};
+type AdminProblemApiRow = {
+  contestId: number;
+  index: string;
+  name: string;
+  rating: number | null;
+  section: string;
+  orderIndex: number;
+  solution?: SolutionContent | null;
+  hasCustomSolution?: boolean;
+  hasBuiltinSolution?: boolean;
+  builtinSolution?: SolutionContent | null;
+};
+type SolutionEditorTarget = {
+  contestId: string;
+  index: string;
+  name: string;
+  isPending: boolean;
+  sourceLabel: string;
+  initialDraft: SolutionDraft;
+  loading: boolean;
+};
 type AdminData = { whitelist: string[] };
 type NewProblemDraft = { url: string; section: string };
 const blankProblem: NewProblemDraft = { url: "", section: "Probation Sheet" };
@@ -131,9 +173,13 @@ export function AdminPanel() {
   const [problemPage, setProblemPage] = useState(1);
   const [loadingProblems, setLoadingProblems] = useState(false);
   const [problemEdits, setProblemEdits] = useState<Record<string, Problem>>({});
+  const [solutionEdits, setSolutionEdits] = useState<Record<string, SolutionContent | null>>({});
   const [newProblems, setNewProblems] = useState<Problem[]>([]);
   const [removedProblems, setRemovedProblems] = useState<Array<{ contestId: number; index: string }>>([]);
   const [draft, setDraft] = useState<NewProblemDraft>(blankProblem);
+  const [draftSolution, setDraftSolution] = useState<SolutionDraft>(emptySolutionDraft);
+  const [showAddSolution, setShowAddSolution] = useState(false);
+  const [editingSolutionTarget, setEditingSolutionTarget] = useState<SolutionEditorTarget | null>(null);
   const [problemQuery, setProblemQuery] = useState("");
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -162,15 +208,17 @@ export function AdminPanel() {
       const response = await fetchDeduped("/api/admin/problems?" + params.toString(), { cache: "no-store" });
       const data = await readJson(response);
       if (requestId !== problemPageRequest.current) return;
-      setProblems((data.problems ?? []).map((problem: {
-        contestId: number; index: string; name: string; rating: number | null; section: string; orderIndex: number;
-      }) => ({
+      setProblems((data.problems ?? []).map((problem: AdminProblemApiRow) => ({
         contestId: String(problem.contestId),
         index: problem.index,
         name: problem.name,
         rating: problem.rating == null ? "" : String(problem.rating),
         section: problem.section,
         orderIndex: problem.orderIndex,
+        solution: problem.solution ?? null,
+        hasCustomSolution: Boolean(problem.hasCustomSolution),
+        hasBuiltinSolution: Boolean(problem.hasBuiltinSolution),
+        builtinSolution: problem.builtinSolution ?? null,
       })));
       setProblemCount(data.problemCount ?? 0);
       setProblemPage(data.page ?? page);
@@ -197,15 +245,17 @@ export function AdminPanel() {
       readJson(problemsResponse),
     ]);
     setWhitelistText(whitelistData.whitelist.join("\n"));
-    setProblems((problemsData.problems ?? []).map((problem: {
-      contestId: number; index: string; name: string; rating: number | null; section: string; orderIndex: number;
-    }) => ({
+    setProblems((problemsData.problems ?? []).map((problem: AdminProblemApiRow) => ({
       contestId: String(problem.contestId),
       index: problem.index,
       name: problem.name,
       rating: problem.rating == null ? "" : String(problem.rating),
       section: problem.section,
       orderIndex: problem.orderIndex,
+      solution: problem.solution ?? null,
+      hasCustomSolution: Boolean(problem.hasCustomSolution),
+      hasBuiltinSolution: Boolean(problem.hasBuiltinSolution),
+      builtinSolution: problem.builtinSolution ?? null,
     })));
     setProblemCount(problemsData.problemCount ?? 0);
     setProblemPage(1);
@@ -213,8 +263,10 @@ export function AdminPanel() {
     loadedProblemQuery.current = "";
     loadedProblemPage.current = 1;
     setProblemEdits({});
+    setSolutionEdits({});
     setNewProblems([]);
     setRemovedProblems([]);
+    setEditingSolutionTarget(null);
     setHasUnsavedChanges(false);
     dismissUndoToast();
     setHasLoadedAdminData(true);
@@ -343,7 +395,7 @@ export function AdminPanel() {
   }
 
   function problemKey(problem: { contestId: string | number; index: string }) {
-    return problem.contestId + ":" + problem.index.toUpperCase();
+    return solutionProblemKey(problem.contestId, problem.index);
   }
 
   function showUndoToast(message: string, undo: () => void) {
@@ -390,8 +442,16 @@ export function AdminPanel() {
   function removeProblem(problem: Problem) {
     const key = problemKey(problem);
     const previousEdit = problemEdits[key];
+    const hasPreviousSolutionEdit = Object.prototype.hasOwnProperty.call(solutionEdits, key);
+    const previousSolutionEdit = solutionEdits[key];
     setProblems((current) => current.filter((entry) => problemKey(entry) !== key));
     setProblemEdits((current) => {
+      const next = { ...current };
+      delete next[key];
+      return next;
+    });
+    setSolutionEdits((current) => {
+      if (!Object.prototype.hasOwnProperty.call(current, key)) return current;
       const next = { ...current };
       delete next[key];
       return next;
@@ -409,9 +469,144 @@ export function AdminPanel() {
         if (previousEdit) next[key] = previousEdit;
         return next;
       });
+      if (hasPreviousSolutionEdit) {
+        setSolutionEdits((current) => ({ ...current, [key]: previousSolutionEdit ?? null }));
+      }
       setRemovedProblems((current) => current.filter((entry) => problemKey(entry) !== key));
       setHasUnsavedChanges(true);
     });
+  }
+
+  function openSolutionEditor(problem: Problem, isPending: boolean) {
+    const key = problemKey(problem);
+    if (isPending) {
+      setEditingSolutionTarget({
+        contestId: problem.contestId,
+        index: problem.index,
+        name: problem.name,
+        isPending: true,
+        sourceLabel: problem.solution ? "Attached solution" : "No solution",
+        initialDraft: solutionContentToDraft(problem.solution),
+        loading: false,
+      });
+      return;
+    }
+
+    const hasStagedEdit = Object.prototype.hasOwnProperty.call(solutionEdits, key);
+    if (hasStagedEdit) {
+      const staged = solutionEdits[key];
+      setEditingSolutionTarget({
+        contestId: problem.contestId,
+        index: problem.index,
+        name: problem.name,
+        isPending: false,
+        sourceLabel: staged ? "Staged solution" : "Cleared (unsaved)",
+        initialDraft: solutionContentToDraft(staged),
+        loading: false,
+      });
+      return;
+    }
+
+    if (problem.solution) {
+      setEditingSolutionTarget({
+        contestId: problem.contestId,
+        index: problem.index,
+        name: problem.name,
+        isPending: false,
+        sourceLabel: "Custom solution",
+        initialDraft: solutionContentToDraft(problem.solution),
+        loading: false,
+      });
+      return;
+    }
+
+    if (problem.builtinSolution) {
+      setEditingSolutionTarget({
+        contestId: problem.contestId,
+        index: problem.index,
+        name: problem.name,
+        isPending: false,
+        sourceLabel: "Built-in solution",
+        initialDraft: solutionContentToDraft(problem.builtinSolution),
+        loading: false,
+      });
+      return;
+    }
+
+    if (problem.hasBuiltinSolution) {
+      setEditingSolutionTarget({
+        contestId: problem.contestId,
+        index: problem.index,
+        name: problem.name,
+        isPending: false,
+        sourceLabel: "Built-in solution",
+        initialDraft: emptySolutionDraft(),
+        loading: true,
+      });
+      void fetch(`/api/admin/solutions?contestId=${encodeURIComponent(problem.contestId)}&index=${encodeURIComponent(problem.index)}`, { cache: "no-store" })
+        .then(readJson)
+        .then((result: { solution?: SolutionContent | null }) => {
+          setEditingSolutionTarget((current) =>
+            current && current.contestId === problem.contestId && current.index === problem.index
+              ? {
+                  ...current,
+                  initialDraft: solutionContentToDraft(result.solution ?? null),
+                  loading: false,
+                }
+              : current,
+          );
+        })
+        .catch(() => {
+          setEditingSolutionTarget((current) =>
+            current && current.contestId === problem.contestId && current.index === problem.index
+              ? { ...current, loading: false }
+              : current,
+          );
+        });
+      return;
+    }
+
+    setEditingSolutionTarget({
+      contestId: problem.contestId,
+      index: problem.index,
+      name: problem.name,
+      isPending: false,
+      sourceLabel: "No solution",
+      initialDraft: emptySolutionDraft(),
+      loading: false,
+    });
+  }
+
+  function applyEditedSolution(solution: SolutionContent | null) {
+    if (!editingSolutionTarget) return;
+    const key = problemKey(editingSolutionTarget);
+    if (editingSolutionTarget.isPending) {
+      setNewProblems((current) =>
+        current.map((entry) => (problemKey(entry) === key ? { ...entry, solution } : entry)),
+      );
+    } else {
+      setSolutionEdits((current) => ({ ...current, [key]: solution }));
+    }
+    setHasUnsavedChanges(true);
+    setError("");
+    setNotice("");
+    setEditingSolutionTarget(null);
+  }
+
+  function clearEditedSolution() {
+    if (!editingSolutionTarget) return;
+    const key = problemKey(editingSolutionTarget);
+    if (editingSolutionTarget.isPending) {
+      setNewProblems((current) =>
+        current.map((entry) => (problemKey(entry) === key ? { ...entry, solution: null } : entry)),
+      );
+    } else {
+      setSolutionEdits((current) => ({ ...current, [key]: null }));
+    }
+    setHasUnsavedChanges(true);
+    setError("");
+    setNotice("");
+    setEditingSolutionTarget(null);
   }
 
   async function addProblem(event: FormEvent<HTMLFormElement>) {
@@ -419,6 +614,11 @@ export function AdminPanel() {
     if (problemLookupInFlight.current || actionInFlight.current) return;
     if (!draft.url.trim()) {
       setError("Paste a Codeforces problem link first.");
+      return;
+    }
+    const parsedSolution = draftToSolutionContent(draftSolution, "New problem");
+    if (typeof parsedSolution === "string") {
+      setError(parsedSolution);
       return;
     }
     problemLookupInFlight.current = true;
@@ -443,9 +643,12 @@ export function AdminPanel() {
         rating: result.rating == null ? "" : String(result.rating),
         section: draft.section.trim() || "Probation Sheet",
         orderIndex: null,
+        solution: parsedSolution,
       }]);
       setHasUnsavedChanges(true);
       setDraft(blankProblem);
+      setDraftSolution(emptySolutionDraft());
+      setShowAddSolution(false);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Could not look up that Codeforces problem.");
     } finally {
@@ -477,8 +680,17 @@ export function AdminPanel() {
         name: problem.name,
         rating: problem.rating.trim() ? Number(problem.rating) : null,
         section: problem.section,
+        solution: problem.solution ?? null,
       })),
       removedProblems,
+      solutionUpdates: Object.entries(solutionEdits).map(([key, solution]) => {
+        const [contestIdStr, index] = key.split(":");
+        return {
+          contestId: Number(contestIdStr),
+          index,
+          solution,
+        };
+      }),
     };
 
     try {
@@ -509,6 +721,9 @@ export function AdminPanel() {
     }
   }
 
+  const saveRef = useRef(save);
+  saveRef.current = save;
+
   useEffect(() => () => {
     if (undoToastTimer.current !== null) window.clearTimeout(undoToastTimer.current);
   }, []);
@@ -517,7 +732,7 @@ export function AdminPanel() {
     function onSaveShortcut(event: globalThis.KeyboardEvent) {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s" && isAdmin && hasUnsavedChanges) {
         event.preventDefault();
-        if (!busy && !lookingUpProblem) void save();
+        if (!busy && !lookingUpProblem) void saveRef.current();
       }
     }
     window.addEventListener("keydown", onSaveShortcut);
@@ -538,6 +753,13 @@ export function AdminPanel() {
     .map((problem) => ({ problem: problemEdits[problemKey(problem)] ?? problem }))
     .filter(({ problem }) => !removedProblems.some((removed) => problemKey(removed) === problemKey(problem)));
   const currentSearch = problemQuery.trim();
+  const sectionSuggestions = [...new Set([
+    ...BUILTIN_SOLUTION_SECTIONS,
+    "Probation Sheet",
+    ...problems.map((problem) => problem.section),
+    ...newProblems.map((problem) => problem.section),
+  ])].filter(Boolean);
+  const draftHasSolution = hasDraftSolutionContent(draftSolution);
 
   if (checkingSession) {
     return <AdminSessionSkeleton />;
@@ -661,18 +883,66 @@ export function AdminPanel() {
                     <h3>Add a problem</h3>
                     <p>Problem name and rating fill in automatically.</p>
                   </div>
-                  <form className="admin-add-grid" onSubmit={addProblem} aria-label="Add a problem">
-                    <div className="field problem-url-field">
-                      <Label htmlFor="new-problem-url">Codeforces problem link</Label>
-                      <Input id="new-problem-url" className="admin-problem-input problem-url-input" inputMode="url" autoComplete="off" autoCapitalize="off" spellCheck={false} value={draft.url} onChange={(event) => setDraft((current) => ({ ...current, url: event.target.value }))} placeholder="https://codeforces.com/contest/1915/problem/A" disabled={busy || lookingUpProblem} required />
+                  <datalist id="admin-section-suggestions">
+                    {sectionSuggestions.map((sectionName) => (
+                      <option value={sectionName} key={sectionName} />
+                    ))}
+                  </datalist>
+                  <form className="admin-add-form" onSubmit={addProblem} aria-label="Add a problem">
+                    <div className="admin-add-grid">
+                      <div className="field problem-url-field">
+                        <Label htmlFor="new-problem-url">Codeforces problem link</Label>
+                        <Input id="new-problem-url" className="admin-problem-input problem-url-input" inputMode="url" autoComplete="off" autoCapitalize="off" spellCheck={false} value={draft.url} onChange={(event) => setDraft((current) => ({ ...current, url: event.target.value }))} placeholder="https://codeforces.com/contest/1915/problem/A" disabled={busy || lookingUpProblem} required />
+                      </div>
+                      <div className="field section-field">
+                        <Label htmlFor="new-problem-section">Section</Label>
+                        <Input id="new-problem-section" list="admin-section-suggestions" className="admin-problem-input section-input" value={draft.section} onChange={(event) => setDraft((current) => ({ ...current, section: event.target.value }))} placeholder="Section" disabled={busy || lookingUpProblem} />
+                      </div>
+                      <Button type="submit" disabled={busy || lookingUpProblem}>
+                        <Plus data-icon="inline-start" aria-hidden="true" />{lookingUpProblem ? "Looking up..." : "Add problem"}
+                      </Button>
                     </div>
-                    <div className="field section-field">
-                      <Label htmlFor="new-problem-section">Section</Label>
-                      <Input id="new-problem-section" className="admin-problem-input section-input" value={draft.section} onChange={(event) => setDraft((current) => ({ ...current, section: event.target.value }))} placeholder="Section" disabled={busy || lookingUpProblem} />
+
+                    <div className="admin-add-solution-bar">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        aria-expanded={showAddSolution}
+                        aria-controls="new-problem-solution-panel"
+                        onClick={() => setShowAddSolution((open) => !open)}
+                        disabled={busy || lookingUpProblem}
+                      >
+                        <FileCode2 data-icon="inline-start" aria-hidden="true" />
+                        {showAddSolution ? "Hide solution fields" : draftHasSolution ? "Edit attached solution" : "Attach solution (optional)"}
+                        {showAddSolution ? <ChevronUp data-icon="inline-end" aria-hidden="true" /> : <ChevronDown data-icon="inline-end" aria-hidden="true" />}
+                      </Button>
+                      {draftHasSolution ? (
+                        <div className="admin-solution-attached">
+                          <Badge variant="secondary">Solution attached</Badge>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="xs"
+                            onClick={() => setDraftSolution(emptySolutionDraft())}
+                            disabled={busy || lookingUpProblem}
+                          >
+                            Clear
+                          </Button>
+                        </div>
+                      ) : null}
                     </div>
-                    <Button type="submit" disabled={busy || lookingUpProblem}>
-                      <Plus data-icon="inline-start" aria-hidden="true" />{lookingUpProblem ? "Looking up..." : "Add problem"}
-                    </Button>
+
+                    {showAddSolution ? (
+                      <div id="new-problem-solution-panel" className="admin-add-solution-panel">
+                        <SolutionEditorFields
+                          draft={draftSolution}
+                          onChange={(next) => { setDraftSolution(next); setError(""); }}
+                          idPrefix="new-problem"
+                          disabled={busy || lookingUpProblem}
+                        />
+                      </div>
+                    ) : null}
                   </form>
                 </div>
 
@@ -701,24 +971,56 @@ export function AdminPanel() {
                   <Alert role="status" className="admin-empty"><AlertDescription>No problems on this page match the search. Try another name, ID, rating, or section.</AlertDescription></Alert>
                 ) : visibleProblems.length > 0 ? (
                   <div className="admin-problems" role="list" aria-label="Problems on this page">
-                    {visibleProblems.map(({ problem }) => (
-                      <div className="admin-problem" role="listitem" key={problemKey(problem)}>
+                    {visibleProblems.map(({ problem }) => {
+                      const key = problemKey(problem);
+                      const hasStaged = Object.prototype.hasOwnProperty.call(solutionEdits, key);
+                      const stagedSolution = solutionEdits[key];
+                      const solutionButtonLabel = hasStaged
+                        ? stagedSolution
+                          ? "Edited"
+                          : "Cleared"
+                        : problem.hasCustomSolution
+                          ? "Solution"
+                          : problem.hasBuiltinSolution
+                            ? "Built-in"
+                            : "+ Solution";
+                      const solutionHasContent = hasStaged
+                        ? Boolean(stagedSolution)
+                        : Boolean(problem.hasCustomSolution || problem.hasBuiltinSolution);
+
+                      return (
+                      <div className="admin-problem" role="listitem" key={key}>
                         <div className="admin-problem-details">
                           <a href={"https://codeforces.com/contest/" + encodeURIComponent(problem.contestId) + "/problem/" + encodeURIComponent(problem.index)} target="_blank" rel="noreferrer">
                             <span className="admin-problem-id mono">{problem.contestId}{problem.index}</span>
                             <span className="admin-problem-name">{problem.name}</span>
                           </a>
-                          {problem.rating ? <Badge variant="outline" className="admin-problem-rating">Rating {problem.rating}</Badge> : <span className="admin-problem-unrated">No rating</span>}
+                          <div className="admin-problem-badges">
+                            {problem.rating ? <Badge variant="outline" className="admin-problem-rating">Rating {problem.rating}</Badge> : <span className="admin-problem-unrated">No rating</span>}
+                            <Button
+                              variant={solutionHasContent ? "secondary" : "outline"}
+                              size="xs"
+                              type="button"
+                              className="admin-solution-trigger"
+                              onClick={() => openSolutionEditor(problem, false)}
+                              disabled={busy}
+                              aria-label={`Manage solution for ${problem.contestId}${problem.index}`}
+                            >
+                              <FileCode2 data-icon="inline-start" aria-hidden="true" />
+                              {solutionButtonLabel}
+                            </Button>
+                          </div>
                         </div>
                         <div className="field admin-section-field">
                           <Label className="sr-only" htmlFor={"problem-section-" + problem.contestId + "-" + problem.index}>Section for {problem.contestId}{problem.index}</Label>
-                          <Input id={"problem-section-" + problem.contestId + "-" + problem.index} className="admin-problem-input section-input" value={problem.section} onChange={(event) => editProblem(problem, event.target.value)} placeholder="Section" disabled={busy} />
+                          <Input id={"problem-section-" + problem.contestId + "-" + problem.index} list="admin-section-suggestions" className="admin-problem-input section-input" value={problem.section} onChange={(event) => editProblem(problem, event.target.value)} placeholder="Section" disabled={busy} />
                         </div>
                         <Button variant="ghost" size="icon" className="remove-problem" type="button" aria-label={"Remove " + (problem.name || "problem " + problem.contestId + problem.index)} title="Remove problem" onClick={() => removeProblem(problem)} disabled={busy}>
                           <Trash2 aria-hidden="true" />
                         </Button>
                       </div>
-                    ))}
+                      );
+                    })}
                     {loadingProblems ? Array.from({ length: 3 }, (_, index) => (
                       <div className="admin-problem admin-loading-problem-row" aria-hidden="true" key={"loading-" + index}>
                         <Skeleton className="h-4 w-32" />
@@ -742,7 +1044,21 @@ export function AdminPanel() {
                             <span className="admin-problem-id mono">{problem.contestId}{problem.index}</span>
                             <span className="admin-problem-name">{problem.name}</span>
                           </a>
-                          {problem.rating ? <Badge variant="outline" className="admin-problem-rating">Rating {problem.rating}</Badge> : <span className="admin-problem-unrated">No rating</span>}
+                          <div className="admin-problem-badges">
+                            {problem.rating ? <Badge variant="outline" className="admin-problem-rating">Rating {problem.rating}</Badge> : <span className="admin-problem-unrated">No rating</span>}
+                            <Button
+                              variant={problem.solution ? "secondary" : "outline"}
+                              size="xs"
+                              type="button"
+                              className="admin-solution-trigger"
+                              onClick={() => openSolutionEditor(problem, true)}
+                              disabled={busy}
+                              aria-label={`Manage solution for pending ${problem.contestId}${problem.index}`}
+                            >
+                              <FileCode2 data-icon="inline-start" aria-hidden="true" />
+                              {problem.solution ? "Solution attached" : "+ Solution"}
+                            </Button>
+                          </div>
                         </div>
                         <span className="admin-pending-section">{problem.section}</span>
                         <Button variant="ghost" size="icon" className="remove-problem" type="button" aria-label={"Remove pending " + problem.name} title="Remove pending addition" onClick={() => removePendingProblem(problem)} disabled={busy}>
@@ -769,6 +1085,20 @@ export function AdminPanel() {
               <Button variant="outline" size="icon-sm" type="button" onClick={() => { undoToast.undo(); dismissUndoToast(); }} disabled={busy} aria-label="Undo" title="Undo"><Undo2 aria-hidden="true" /></Button>
               <Button variant="ghost" size="icon-sm" type="button" onClick={dismissUndoToast} disabled={busy} aria-label="Dismiss undo message"><X aria-hidden="true" /></Button>
             </div>
+          ) : null}
+          {editingSolutionTarget ? (
+            <SolutionEditorDialog
+              open={Boolean(editingSolutionTarget)}
+              contestId={editingSolutionTarget.contestId}
+              index={editingSolutionTarget.index}
+              name={editingSolutionTarget.name}
+              sourceLabel={editingSolutionTarget.sourceLabel}
+              initialDraft={editingSolutionTarget.initialDraft}
+              loading={editingSolutionTarget.loading}
+              onApply={applyEditedSolution}
+              onClear={clearEditedSolution}
+              onClose={() => setEditingSolutionTarget(null)}
+            />
           ) : null}
         </section>
       )}

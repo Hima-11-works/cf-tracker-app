@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { isAdminSessionValid } from "@/lib/admin-auth";
 import { getSupabaseAdmin } from "@/lib/supabase";
+import { getBuiltinSolution, hasBuiltinSolution, readCustomSolutionsMap } from "@/lib/solutions";
 
 export const dynamic = "force-dynamic";
 
@@ -25,7 +26,7 @@ export async function GET(request: NextRequest) {
     const supabase = getSupabaseAdmin();
     let query = supabase
       .from("problems")
-      .select("contest_id, problem_index, name, rating, section, order_index", { count: "exact" })
+      .select("id, contest_id, problem_index, name, rating, section, order_index", { count: "exact" })
       .order("order_index", { ascending: true })
       .order("contest_id", { ascending: true })
       .order("problem_index", { ascending: true });
@@ -49,15 +50,29 @@ export async function GET(request: NextRequest) {
     const { data, count, error } = await query.range((page - 1) * PAGE_SIZE, page * PAGE_SIZE - 1);
     if (error) throw error;
 
+    const rows = data ?? [];
+    const customSolutions = await readCustomSolutionsMap(
+      supabase,
+      rows.map((row) => row.id),
+    );
+
     return NextResponse.json({
-      problems: (data ?? []).map((row) => ({
-        contestId: row.contest_id,
-        index: row.problem_index,
-        name: row.name,
-        rating: row.rating,
-        section: row.section,
-        orderIndex: row.order_index,
-      })),
+      problems: rows.map((row) => {
+        const customSolution = customSolutions.get(row.id) ?? null;
+        const builtinAvailable = hasBuiltinSolution(row.contest_id, row.problem_index);
+        return {
+          contestId: row.contest_id,
+          index: row.problem_index,
+          name: row.name,
+          rating: row.rating,
+          section: row.section,
+          orderIndex: row.order_index,
+          solution: customSolution,
+          hasCustomSolution: customSolution !== null,
+          hasBuiltinSolution: builtinAvailable,
+          builtinSolution: customSolution === null && builtinAvailable ? getBuiltinSolution(row.contest_id, row.problem_index) : null,
+        };
+      }),
       problemCount: count ?? 0,
       page,
       pageSize: PAGE_SIZE,

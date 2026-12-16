@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getRecentSubmissions, getUserInfo } from "@/lib/codeforces";
 import { saveSubmissionProgress } from "@/lib/progress-sync";
+import { getProblemIdsWithSolutions } from "@/lib/solutions";
 import { getSupabaseAdmin } from "@/lib/supabase";
 
 export const dynamic = "force-dynamic";
@@ -56,6 +57,8 @@ export async function GET(request: NextRequest) {
     const pendingProblems = problemRows.filter((problem) => savedByProblem.get(problem.id)?.status !== "accepted");
     let refreshWarning: string | null = null;
 
+    const solutionIdsPromise = getProblemIdsWithSolutions(supabase, problemRows);
+
     if (pendingProblems.length > 0) {
       let submissions: Awaited<ReturnType<typeof getRecentSubmissions>> | null = null;
       try {
@@ -75,6 +78,8 @@ export async function GET(request: NextRequest) {
       }
     }
 
+    const problemIdsWithSolutions = await solutionIdsPromise;
+
     const result = problemRows.map((problem) => {
       const progress = savedByProblem.get(problem.id);
       return {
@@ -87,6 +92,7 @@ export async function GET(request: NextRequest) {
         orderIndex: problem.order_index,
         status: progress?.status ?? "not_attempted",
         acceptedAt: progress?.accepted_at ?? null,
+        hasSolution: problemIdsWithSolutions.has(problem.id),
       };
     });
 

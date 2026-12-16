@@ -2,6 +2,12 @@ import { createHash } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { isAdminSessionValid } from "@/lib/admin-auth";
 import { getSupabaseAdmin } from "@/lib/supabase";
+import {
+  parseSolutionInput,
+  solutionProblemKey,
+  type SolutionContent,
+} from "@/lib/solution-types";
+import { isMissingSolutionsTableError, solutionContentToRow } from "@/lib/solutions";
 
 export const dynamic = "force-dynamic";
 
@@ -12,8 +18,10 @@ type ProblemInput = {
   rating: number | null;
   section: string;
   orderIndex: number | null;
+  solution?: SolutionContent | null;
 };
 type ProblemKey = { contestId: number; index: string };
+type SolutionUpdateInput = ProblemKey & { solution: SolutionContent | null };
 const DB_PAGE_SIZE = 1000;
 const MAX_ITEMS = 1000;
 
@@ -38,7 +46,25 @@ function parseProblem(value: unknown, position: number, requireOrder: boolean): 
   if (rating !== null && (!Number.isInteger(rating) || rating < 0 || rating > 5000)) return "Problem " + (position + 1) + " has an invalid rating.";
   if (requireOrder && (!Number.isSafeInteger(orderIndex) || orderIndex! < 0)) return "Problem " + (position + 1) + " has an invalid sheet position.";
 
-  return { contestId, index, name, rating, section, orderIndex };
+  const solution = !requireOrder && problem.solution !== undefined
+    ? parseSolutionInput(problem.solution, "Problem " + (position + 1))
+    : null;
+  if (typeof solution === "string") return solution;
+
+  return { contestId, index, name, rating, section, orderIndex, solution };
+}
+
+function parseSolutionUpdate(value: unknown, position: number): SolutionUpdateInput | string {
+  if (!value || typeof value !== "object") return "Solution update " + (position + 1) + " is invalid.";
+  const item = value as Record<string, unknown>;
+  const contestId = Number(item.contestId);
+  const index = typeof item.index === "string" ? item.index.trim().toUpperCase() : "";
+  if (!Number.isSafeInteger(contestId) || contestId <= 0 || !/^[A-Z]+[0-9]*$/.test(index)) {
+    return "Solution update " + (position + 1) + " has an invalid Codeforces ID.";
+  }
+  const solution = parseSolutionInput(item.solution, `Solution ${contestId}${index}`);
+  if (typeof solution === "string") return solution;
+  return { contestId, index, solution };
 }
 
 async function readWhitelist(supabase: ReturnType<typeof getSupabaseAdmin>) {
@@ -102,14 +128,20 @@ export async function PATCH(request: NextRequest) {
     problemUpdates?: unknown;
     newProblems?: unknown;
     removedProblems?: unknown;
+    solutionUpdates?: unknown;
   };
 
   if (!Array.isArray(payload.whitelist) || !Array.isArray(payload.problemUpdates) ||
       !Array.isArray(payload.newProblems) || !Array.isArray(payload.removedProblems)) {
     return sendError("Submit a whitelist and valid problem changes.");
   }
+  if (payload.solutionUpdates !== undefined && !Array.isArray(payload.solutionUpdates)) {
+    return sendError("Submitted solution changes are invalid.");
+  }
+  const rawSolutionUpdates = payload.solutionUpdates ?? [];
   if (payload.whitelist.length > MAX_ITEMS || payload.problemUpdates.length > MAX_ITEMS ||
-      payload.newProblems.length > MAX_ITEMS || payload.removedProblems.length > MAX_ITEMS) {
+      payload.newProblems.length > MAX_ITEMS || payload.removedProblems.length > MAX_ITEMS ||
+      rawSolutionUpdates.length > MAX_ITEMS) {
     return sendError("The submitted changes are larger than the supported limit.");
   }
 
@@ -149,20 +181,32 @@ export async function PATCH(request: NextRequest) {
     removedProblems.push({ contestId, index });
   }
 
-  const keyOf = (problem: ProblemKey) => problem.contestId + ":" + problem.index;
+  const solutionUpdates: SolutionUpdateInput[] = [];
+  for (const [position, value] of rawSolutionUpdates.entries()) {
+    const parsed = parseSolutionUpdate(value, position);
+    if (typeof parsed === "string") return sendError(parsed);
+    solutionUpdates.push(parsed);
+  }
+
+  const keyOf = (problem: ProblemKey) => solutionProblemKey(problem.contestId, problem.index);
   const updateKeys = problemUpdates.map(keyOf);
   const newKeys = newProblems.map(keyOf);
   const removedKeys = removedProblems.map(keyOf);
+  const solutionKeys = solutionUpdates.map(keyOf);
   if (new Set(updateKeys).size !== updateKeys.length ||
       new Set(newKeys).size !== newKeys.length ||
-      new Set(removedKeys).size !== removedKeys.length) {
+      new Set(removedKeys).size !== removedKeys.length ||
+      new Set(solutionKeys).size !== solutionKeys.length) {
     return sendError("A problem can appear only once in each change list.");
   }
   if (new Set([...updateKeys, ...newKeys]).size !== updateKeys.length + newKeys.length) {
     return sendError("A problem cannot be both edited and newly added.");
   }
-  if (removedKeys.some((key) => updateKeys.includes(key) || newKeys.includes(key))) {
+  if (removedKeys.some((key) => updateKeys.includes(key) || newKeys.includes(key) || solutionKeys.includes(key))) {
     return sendError("A problem cannot be changed and removed in the same save.");
+  }
+  if (solutionKeys.some((key) => newKeys.includes(key))) {
+    return sendError("Attach solutions directly to newly added problems instead of solutionUpdates.");
   }
 
   const idempotencyKey = request.headers.get("Idempotency-Key")?.trim() ?? "";
@@ -210,6 +254,28 @@ export async function PATCH(request: NextRequest) {
       }
     }
     if (reservationError) throw reservationError;
+
+    const pendingSolutionsToSave = [
+      ...newProblems
+        .filter((problem): problem is ProblemInput & { solution: SolutionContent } => Boolean(problem.solution))
+        .map((problem) => ({ contestId: problem.contestId, index: problem.index, solution: problem.solution })),
+      ...solutionUpdates.filter((entry): entry is ProblemKey & { solution: SolutionContent } => entry.solution !== null),
+    ];
+    const pendingSolutionsToDelete = solutionUpdates.filter((entry) => entry.solution === null);
+
+    if (pendingSolutionsToSave.length > 0 || pendingSolutionsToDelete.length > 0) {
+      const { error: solutionsTableError } = await supabase
+        .from("problem_solutions")
+        .select("problem_id")
+        .limit(1);
+      if (solutionsTableError) {
+        if (isMissingSolutionsTableError(solutionsTableError)) {
+          await supabase.from("admin_idempotency_keys").delete().eq("idempotency_key", idempotencyKey);
+          return sendError("The problem_solutions table is not set up in Supabase yet. Run the latest schema migration and retry.", 503);
+        }
+        throw solutionsTableError;
+      }
+    }
 
     for (const problem of newProblems) {
       const { data, error } = await supabase
@@ -292,6 +358,59 @@ export async function PATCH(request: NextRequest) {
         onConflict: "contest_id,problem_index",
       });
       if (error) throw error;
+    }
+
+    if (pendingSolutionsToSave.length > 0 || pendingSolutionsToDelete.length > 0) {
+      const targetContestIds = [...new Set([
+        ...pendingSolutionsToSave.map((item) => item.contestId),
+        ...pendingSolutionsToDelete.map((item) => item.contestId),
+      ])];
+      const problemIdByKey = new Map<string, string>();
+      for (let start = 0; start < targetContestIds.length; start += 200) {
+        const batch = targetContestIds.slice(start, start + 200);
+        const { data: problemRows, error: lookupError } = await supabase
+          .from("problems")
+          .select("id, contest_id, problem_index")
+          .in("contest_id", batch);
+        if (lookupError) throw lookupError;
+        for (const row of problemRows ?? []) {
+          problemIdByKey.set(solutionProblemKey(row.contest_id, row.problem_index), row.id);
+        }
+      }
+
+      const missingTarget = [...pendingSolutionsToSave, ...pendingSolutionsToDelete]
+        .find((item) => !problemIdByKey.has(keyOf(item)));
+      if (missingTarget) {
+        await supabase.from("admin_idempotency_keys").delete().eq("idempotency_key", idempotencyKey);
+        return sendError(`Problem ${missingTarget.contestId}${missingTarget.index} is not on the sheet.`);
+      }
+
+      if (pendingSolutionsToDelete.length > 0) {
+        const deleteIds = pendingSolutionsToDelete
+          .map((item) => problemIdByKey.get(keyOf(item)))
+          .filter((id): id is string => Boolean(id));
+        for (let start = 0; start < deleteIds.length; start += 200) {
+          const batch = deleteIds.slice(start, start + 200);
+          const { error: deleteError } = await supabase
+            .from("problem_solutions")
+            .delete()
+            .in("problem_id", batch);
+          if (deleteError) throw deleteError;
+        }
+      }
+
+      if (pendingSolutionsToSave.length > 0) {
+        const solutionRows = pendingSolutionsToSave.map((item) =>
+          solutionContentToRow(problemIdByKey.get(keyOf(item))!, item.solution),
+        );
+        for (let start = 0; start < solutionRows.length; start += 100) {
+          const batch = solutionRows.slice(start, start + 100);
+          const { error: solutionError } = await supabase
+            .from("problem_solutions")
+            .upsert(batch, { onConflict: "problem_id" });
+          if (solutionError) throw solutionError;
+        }
+      }
     }
 
     const [{ count: problemCount, error: countError }] = await Promise.all([

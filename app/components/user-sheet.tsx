@@ -1,6 +1,7 @@
 "use client";
 
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
 import { ProgressCharts } from "./progress-charts";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -22,6 +23,7 @@ type Problem = {
   section: string;
   status: ProblemStatus;
   acceptedAt: string | null;
+  hasSolution?: boolean;
 };
 type Sheet = {
   handle: string;
@@ -338,7 +340,17 @@ export function UserSheet() {
                     {problems.map((problem) => (
                       <TableRow key={problem.id}>
                         <TableCell className="whitespace-normal">
-                          <span className="problem-name">{problem.name}</span>
+                          <div className="problem-title-row">
+                            <span className="problem-name">{problem.name}</span>
+                            {problem.hasSolution ? (
+                              <Link
+                                className="problem-solution-link"
+                                href={`/solutions#problem-${problem.contestId}-${encodeURIComponent(problem.index)}`}
+                              >
+                                Solution
+                              </Link>
+                            ) : null}
+                          </div>
                           <span className="problem-subline">{problem.contestId}{problem.index}{problem.rating ? ` · ${problem.rating}` : ""}</span>
                         </TableCell>
                         <TableCell className="problem-id">
