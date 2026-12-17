@@ -500,11 +500,18 @@ a { color: inherit; text-underline-offset: 3px; }
 .admin-card-content { display: grid; gap: 16px; }
 .whitelist-textarea { display: block; min-height: 340px; resize: vertical; font-family: var(--mono); font-size: 13px; line-height: 1.65; }
 .admin-hint { margin: 0; line-height: 1.5; }
+.user-problem-tools { display: flex; align-items: center; gap: 12px; margin-top: 28px; }
+.user-problem-tools + .problem-section, .user-problem-tools + .empty-sheet { margin-top: 16px; }
 .admin-problem-tools { display: flex; align-items: center; gap: 12px; }
-.admin-search-field { position: relative; flex: 1; min-width: 0; }
-.admin-search-icon { position: absolute; z-index: 1; top: 50%; left: 11px; width: 15px; height: 15px; transform: translateY(-50%); color: var(--muted-foreground); pointer-events: none; }
-.admin-search-field [data-slot="input"] { padding-left: 34px; }
-.admin-result-count { flex: 0 0 auto; color: var(--muted-foreground); font-family: var(--mono); font-size: 11px; font-variant-numeric: tabular-nums; }
+.admin-search-field, .user-search-field { position: relative; flex: 1; min-width: 0; }
+.admin-search-icon, .user-search-icon { position: absolute; z-index: 1; top: 50%; left: 11px; width: 15px; height: 15px; transform: translateY(-50%); color: var(--muted-foreground); pointer-events: none; }
+.admin-search-field [data-slot="input"], .user-search-field [data-slot="input"] { padding-left: 34px; }
+.user-search-field [data-slot="input"].has-clear { padding-right: 34px; }
+.user-search-clear { position: absolute; top: 50%; right: 4px; display: inline-grid; place-items: center; width: 26px; height: 26px; border: 0; border-radius: calc(var(--radius) - 2px); background: transparent; color: var(--muted-foreground); transform: translateY(-50%); cursor: pointer; }
+.user-search-clear:hover { color: var(--ink); background: var(--quiet-hover); }
+.user-search-clear:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.user-search-clear svg { width: 14px; height: 14px; }
+.admin-result-count, .user-result-count { flex: 0 0 auto; color: var(--muted-foreground); font-family: var(--mono); font-size: 11px; font-variant-numeric: tabular-nums; }
 .admin-problems { margin: 0; padding: 0; list-style: none; }
 .admin-empty { margin: 0; }
 .admin-empty [data-slot="alert-description"] { color: var(--muted-foreground); }
@@ -599,8 +606,8 @@ a { color: inherit; text-underline-offset: 3px; }
   .admin-problem .remove-problem { grid-column: 2; grid-row: 1 / span 2; align-self: start; justify-self: end; }
   .admin-add-grid { grid-template-columns: 1fr; gap: 10px; }
   .admin-add-grid [data-slot="button"] { width: 100%; }
-  .admin-problem-tools { gap: 8px; }
-  .admin-result-count { font-size: 10px; }
+  .admin-problem-tools, .user-problem-tools { gap: 8px; }
+  .admin-result-count, .user-result-count { font-size: 10px; }
   .leaderboard-loading-header, .leaderboard-loading-row { grid-template-columns: 52px minmax(0, 1fr) 70px; gap: 10px; padding: 0 14px; }
   .leaderboard-loading-header > :nth-child(3), .leaderboard-loading-row > :nth-child(3) { display: none; }
   .user-loading-row { grid-template-columns: minmax(0, 1fr) auto; gap: 5px 12px; padding: 12px; }
@@ -819,7 +826,7 @@ a { color: inherit; text-underline-offset: 3px; }
 .shortcut-hint { margin-left: 4px; }
 .leaderboard-more-skeleton .leaderboard-loading-row:last-child { border-bottom: 0; }
 .rank-cell, .solved-value, .date-cell, .problem-subline,
-.progress-count, .admin-count-badge, .admin-result-count, .admin-pagination span,
+.progress-count, .admin-count-badge, .admin-result-count, .user-result-count, .admin-pagination span,
 .codeforces-rating, .rating-key, .problem-id {
   font-variant-numeric: tabular-nums;
 }
@@ -849,6 +856,8 @@ a { color: inherit; text-underline-offset: 3px; }
   .admin-problem { grid-template-columns: minmax(0, 1fr) minmax(125px, 0.48fr) 44px; }
   .admin-problem .remove-problem { min-width: 44px; min-height: 44px; }
   .admin-problem-details a, .problem-table a { min-height: 44px; }
+  .user-search-clear { width: 36px; height: 36px; }
+  .user-search-field [data-slot="input"].has-clear { padding-right: 42px; }
 }
 
 @media (max-width: 760px) {
@@ -871,6 +880,8 @@ a { color: inherit; text-underline-offset: 3px; }
   .theme-toggle, .command-trigger { min-width: 44px; min-height: 44px; }
   .main-nav .nav-link { min-height: 44px; padding-inline: 10px; }
   [data-slot="input"], [data-slot="textarea"] { min-height: 44px; font-size: 16px; }
+  .user-search-clear { width: 36px; height: 36px; }
+  .user-search-field [data-slot="input"].has-clear { padding-right: 42px; }
   .leaderboard-filter { min-height: 44px; font-size: 14px; }
   .problem-subline, .status-chip, .problem-section-count, .topic-key-index, .topic-key-value, .rating-key-count,
   .podium-rating, .podium-meta, .podium-empty, .podium-more, .user-last-online, .codeforces-rating span,

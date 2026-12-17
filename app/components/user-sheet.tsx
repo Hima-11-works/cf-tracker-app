@@ -2,6 +2,7 @@
 
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
+import { Search, X } from "lucide-react";
 import { ProgressCharts } from "./progress-charts";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -83,6 +84,35 @@ function formatAcceptedDate(value: string | null) {
   return new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", year: "numeric" }).format(new Date(value));
 }
 
+function matchesProblemSearch(problem: Problem, rawQuery: string) {
+  const query = rawQuery.trim().toLowerCase();
+  if (!query) return true;
+
+  const cfId = `${problem.contestId}${problem.index}`.toLowerCase();
+  const cfIdSpaced = `${problem.contestId} ${problem.index}`.toLowerCase();
+  const cfIdSlashed = `${problem.contestId}/${problem.index}`.toLowerCase();
+  const cfIdDashed = `${problem.contestId}-${problem.index}`.toLowerCase();
+  const name = problem.name.toLowerCase();
+
+  if (
+    name.includes(query) ||
+    cfId.includes(query) ||
+    cfIdSpaced.includes(query) ||
+    cfIdSlashed.includes(query) ||
+    cfIdDashed.includes(query)
+  ) {
+    return true;
+  }
+
+  const urlMatch = query.match(/(?:problemset\/problem|contest)\/(\d+)\/(?:problem\/)?([a-z0-9]+)/i);
+  if (urlMatch) {
+    const [, contestId, index] = urlMatch;
+    return `${contestId}${index}`.toLowerCase() === cfId;
+  }
+
+  return false;
+}
+
 // Relative wording such as "3 hours ago"; the exact time is in the tooltip.
 function formatLastOnline(iso: string) {
   const seconds = Math.round((new Date(iso).getTime() - Date.now()) / 1000);
@@ -159,6 +189,7 @@ function UserSheetLoading() {
 
 export function UserSheet() {
   const [handle, setHandle] = useState("");
+  const [problemSearch, setProblemSearch] = useState("");
   const [sheet, setSheet] = useState<Sheet | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -235,9 +266,17 @@ export function UserSheet() {
     if (savedHandle) void lookup(savedHandle);
   }, [lookup]);
 
+  const trimmedProblemSearch = problemSearch.trim();
+
+  const filteredProblems = useMemo(() => {
+    const problems = sheet?.problems ?? [];
+    if (!trimmedProblemSearch) return problems;
+    return problems.filter((problem) => matchesProblemSearch(problem, trimmedProblemSearch));
+  }, [sheet, trimmedProblemSearch]);
+
   const groups = useMemo(() => {
     const grouped = new Map<string, Problem[]>();
-    for (const problem of sheet?.problems ?? []) {
+    for (const problem of filteredProblems) {
       const list = grouped.get(problem.section) ?? [];
       list.push(problem);
       grouped.set(problem.section, list);
@@ -250,7 +289,7 @@ export function UserSheet() {
       });
     }
     return [...grouped.entries()];
-  }, [sheet]);
+  }, [filteredProblems]);
 
   function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -319,8 +358,53 @@ export function UserSheet() {
 
           {sheet.problems.length > 0 ? <ProgressCharts problems={sheet.problems} /> : null}
 
+          {sheet.problems.length > 0 ? (
+            <div className="user-problem-tools">
+              <div className="user-search-field">
+                <Search className="user-search-icon" aria-hidden="true" />
+                <Input
+                  id="user-problem-search"
+                  className={problemSearch ? "has-clear" : undefined}
+                  aria-label="Search problems by name or Codeforces ID"
+                  value={problemSearch}
+                  onChange={(event) => setProblemSearch(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Escape" && problemSearch) {
+                      event.preventDefault();
+                      setProblemSearch("");
+                    }
+                  }}
+                  placeholder="Search problems by name or CF ID (e.g. 1900A)..."
+                  autoComplete="off"
+                  spellCheck={false}
+                />
+                {problemSearch ? (
+                  <button
+                    type="button"
+                    className="user-search-clear"
+                    aria-label="Clear problem search"
+                    onClick={() => setProblemSearch("")}
+                  >
+                    <X aria-hidden="true" />
+                  </button>
+                ) : null}
+              </div>
+              <span className="user-result-count" aria-live="polite">
+                {trimmedProblemSearch
+                  ? `${filteredProblems.length} of ${sheet.problems.length} shown`
+                  : `${sheet.problems.length} ${sheet.problems.length === 1 ? "problem" : "problems"}`}
+              </span>
+            </div>
+          ) : null}
+
           {sheet.problems.length === 0 ? (
             <Alert role="status" className="empty-sheet"><AlertDescription>No problems have been added to the probation sheet yet. Check back after the admin configures it.</AlertDescription></Alert>
+          ) : filteredProblems.length === 0 ? (
+            <Alert role="status" className="empty-sheet">
+              <AlertDescription>
+                No problems match &ldquo;{trimmedProblemSearch}&rdquo;. Try a problem name or Codeforces ID.
+              </AlertDescription>
+            </Alert>
           ) : groups.map(([section, problems]) => {
             const acceptedInSection = problems.filter((problem) => problem.status === "accepted").length;
             const percent = Math.round((acceptedInSection / problems.length) * 100);
